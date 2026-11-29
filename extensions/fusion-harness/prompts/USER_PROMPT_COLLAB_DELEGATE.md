@@ -16,6 +16,7 @@ Requirements:
 - Make ownership and handoffs concrete. Do not invent isolated worktrees.
 - You have read-only tools. The harness—not you—writes your JSON response to {{PLAN_PATH}}.
 - Never modify the project in this phase.
+- Keep the plan lean: every task is a premium-model turn on a growing session. Prefer the smallest plan that covers the request; do not stack tasks that re-check the same deliverable. At most one write-mode task per deliverable runs its full validation; other checking is read-mode review.
 
 ROSTER
 {{ROSTER}}

@@ -42,6 +42,7 @@ import {
 	runError,
 	runOk,
 	toStat,
+	truncateChars,
 	withHarnessRepoState,
 	type AgentRun,
 	type FhDetails,
@@ -536,6 +537,17 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 			for (const dep of task.depends_on) parts.push(`\n## COMPLETED DEPENDENCY ${dep}\n${taskReports.get(dep) ?? "(report on disk)"}`);
 			return parts.join("\n");
 		};
+		// Later turns resume the task's existing session, which already holds the original
+		// request, handoff, knowledge and repo-state card. Re-sending that full envelope on
+		// every retry/repair pays for duplicate context and can distract from new evidence.
+		const continuationPrompt = (task: CollaborationTask, brief: string): string => [
+			`Continuation: executing delegated task ${task.id}.`,
+			task.mode === "read"
+				? "READ-ONLY TASK: use read/grep/find/ls only; do not mutate the project."
+				: "WRITE TASK: you hold the harness's sole writer token. Full tools are enabled, and no other writer is active.",
+			brief.trim(),
+			COLLABORATION_OUTCOME_INSTRUCTION,
+		].join("\n\n");
 		const executeTask = async (task: CollaborationTask, repairBrief = ""): Promise<void> => {
 			const attempt = (attempts.get(task.id) ?? 0) + 1;
 			attempts.set(task.id, attempt);
@@ -549,6 +561,9 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 				maxConcurrentWriteEnabledChildren = Math.max(maxConcurrentWriteEnabledChildren, activeWriters);
 			}
 			const executePrompt = `${write && packet.captureEnabled ? withKnowledge(collabExecutePrompt(slot, prompt, task, taskHandoff(task)), { ...packet, promptBlock: "" }, { writeCapable: true }) : collabExecutePrompt(slot, prompt, task, taskHandoff(task))}\n\n${COLLABORATION_OUTCOME_INSTRUCTION}`;
+			const taskPrompt = repairBrief
+				? continuationPrompt(task, repairBrief)
+				: withHarnessRepoState(executePrompt, repoCardMarkdown);
 			try {
 				// runChild already waits out a provider quota (429) and reruns; here we only surface it.
 				const onQuotaWait = (waitMs: number, error: string) => {
@@ -556,7 +571,7 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 					void h.save(collabDir, "quota-waits.json", JSON.stringify(quotaWaits, null, 2));
 					setStatus(CUSTOM_TYPE, `collaborate: ${task.id} (${slot.id}) hit a provider quota — retrying at ${new Date(Date.now() + waitMs).toLocaleTimeString()}`);
 				};
-				await runChild({ run, prompt: withHarnessRepoState(executePrompt + `\n${repairBrief}`, repoCardMarkdown), systemPrompt: slot.systemPrompt, appendSystemPrompts: slot.appendSystemPrompts, tools: write ? FULL_TOOLS : READONLY_TOOLS, thinking: slot.thinking, spawn: "next", signal: stopper.signal, onQuotaWait });
+				await runChild({ run, prompt: taskPrompt, systemPrompt: slot.systemPrompt, appendSystemPrompts: slot.appendSystemPrompts, tools: write ? FULL_TOOLS : READONLY_TOOLS, thinking: slot.thinking, spawn: "next", signal: stopper.signal, onQuotaWait });
 			} finally {
 				if (write) activeWriters--;
 			}
@@ -572,7 +587,8 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 					const reason = error instanceof Error ? error.message : String(error);
 					if (!write && !stopper.stopped()) {
 						await h.save(reportsDir, `${task.id}-attempt-${attempt}-invalid.md`, rawReport);
-						await runChild({ run, prompt: withHarnessRepoState(`${executePrompt}\n\nREAD-ONLY REPORT RETRY: your previous response failed the outcome contract (${reason}). Recheck your findings and return a complete report ending in exactly one FH_TASK_OUTCOME metadata line. Do not claim unverified work or copy a sample marker into the body.`, repoCardMarkdown), systemPrompt: slot.systemPrompt, appendSystemPrompts: slot.appendSystemPrompts, tools: READONLY_TOOLS, thinking: slot.thinking, spawn: "next", signal: stopper.signal });
+						const retryBrief = `READ-ONLY REPORT RETRY: your previous response failed the outcome contract (${reason}). Recheck your findings and return a complete report ending in exactly one FH_TASK_OUTCOME metadata line. Do not claim unverified work or copy a sample marker into the body.`;
+						await runChild({ run, prompt: continuationPrompt(task, retryBrief), systemPrompt: slot.systemPrompt, appendSystemPrompts: slot.appendSystemPrompts, tools: READONLY_TOOLS, thinking: slot.thinking, spawn: "next", signal: stopper.signal });
 					childOk = runOk(run) && !stopper.stopped();
 					rawReport = childOk ? run.text : `FAILED: ${runError(run)}`;
 					if (childOk) {
@@ -652,7 +668,8 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 					repairLog.push({ owner: owner.id, verifier: verifier.id, cycle, childTimeoutMs: h.childTimeoutMs(), startedAt: Date.now() });
 					await h.save(collabDir, "repairs.json", JSON.stringify(repairLog, null, 2));
 					taskStates[owner.id] = "writing";
-					await executeTask(owner, `OWNER REPAIR — cycle ${cycle}. Repair only your original implementation scope; no live/release, publication, new permissions or weakened acceptance. Rejection evidence:\n${rejection}`);
+					const boundedRejection = truncateChars(rejection, 4000);
+					await executeTask(owner, `OWNER REPAIR — cycle ${cycle}. Repair only your original implementation scope; no live/release, publication, new permissions or weakened acceptance. Rejection evidence:\n${boundedRejection}`);
 					if (!stopper.stopped() && (taskStates[owner.id] === "completed" || taskStates[owner.id] === "no_op")) {
 						// A completed repair changed the owner's output: every other accepted descendant is stale.
 						// A no_op repair (the owner says the fix already landed) changed nothing, but the verifier
@@ -663,7 +680,7 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 							}
 						}
 						taskStates[verifier.id] = "reading";
-						await executeTask(verifier, `Reverification after owner repair cycle ${cycle}. Original rejected acceptance remains binding:\n${rejection}`);
+						await executeTask(verifier, `Reverification after owner repair cycle ${cycle}. Original rejected acceptance remains binding:\n${boundedRejection}`);
 						if (taskStates[verifier.id] === "completed") {
 							// From the DAG, not skippedBy: a repeat rejection records no newly skipped ids.
 							for (const id of collaborationDescendantIds(plan.tasks, verifier.id)) if (taskStates[id] === "skipped") taskStates[id] = "pending";

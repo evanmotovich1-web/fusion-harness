@@ -16,8 +16,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCollaboration, type CollaborationChildCall } from "../modules/collaboration-run.ts";
+import { COLLABORATION_OUTCOME_INSTRUCTION } from "../modules/collaboration-outcome.ts";
 import { loadModelStack } from "../modules/model-stack.ts";
-import { FULL_TOOLS, newRun } from "../modules/runtime.ts";
+import { FULL_TOOLS, READONLY_TOOLS, newRun } from "../modules/runtime.ts";
 
 const gitIdentity = ["-c", "user.name=t", "-c", "user.email=t@t"];
 const sh = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -197,6 +198,105 @@ const planJson = (tasks: Array<{ id: string; assignee: string; description: stri
 	JSON.stringify({ tasks });
 
 describe("runCollaboration (scripted ports)", () => {
+	test("only final integration receives the no-reverification instruction", async () => {
+		const fh = makeFixture();
+		await fh.run(script({
+			plan: planJson([
+				{ id: "1.a", assignee: "sol", description: "implement", depends_on: [], mode: "write" },
+				{ id: "2.a", assignee: "terra", description: "verify acceptance", depends_on: ["1.a"], mode: "read" },
+				{ id: "1.c", assignee: "fable", description: "audit", depends_on: [], mode: "read" },
+			]),
+			execute: (call) => /executing delegated task/.test(call.prompt) ? outcome("completed", "task accepted") : undefined,
+		}));
+		const finals = fh.calls.filter((call) => call.prompt.includes(FINAL));
+		expect(finals).toHaveLength(1);
+		const otherCalls = fh.calls.filter((call) => !call.prompt.includes(FINAL));
+		expect(otherCalls.filter((call) => call.spawn === "initial")).toHaveLength(3);
+		expect(otherCalls.filter((call) => call.prompt.includes(DELEGATE))).toHaveLength(1);
+		expect(otherCalls.filter((call) => /executing delegated task/.test(call.prompt))).toHaveLength(3);
+		for (const instruction of ["integration, not re-verification", "validate only what you yourself change"]) {
+			expect(finals[0]!.prompt).toContain(instruction);
+			for (const call of otherCalls) expect(call.prompt).not.toContain(instruction);
+		}
+		expect(JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8")).ok).toBe(true);
+	}, 20_000);
+
+	test("retry, repair and reverification send compact continuation contracts", async () => {
+		const fh = makeFixture();
+		const rejection = "acceptance rejected: missing required branch\n\n" + outcome("blocked", "branch missing", { repair_target: "1.a" });
+		await fh.run(script({
+			plan: planJson([
+				{ id: "1.a", assignee: "sol", description: "implement", depends_on: [], mode: "write" },
+				{ id: "2.a", assignee: "terra", description: "verify acceptance", depends_on: ["1.a"], mode: "read" },
+				{ id: "3.a", assignee: "fable", description: "audit", depends_on: ["2.a"], mode: "read" },
+			]),
+			execute: (call) => {
+				if (call.prompt.includes(RETRY)) return rejection;
+				if (call.prompt.includes(EXECUTE("2.a"))) return "prose without outcome metadata";
+				if (/executing delegated task/.test(call.prompt)) return outcome("completed", "task done");
+				return undefined;
+			},
+			repair: () => outcome("completed", "missing branch implemented"),
+			reverify: () => outcome("completed", "required branch verified"),
+		}));
+		const continuations = [
+			{ marker: RETRY, task: "2.a", tools: READONLY_TOOLS, brief: "your previous response failed the outcome contract" },
+			{ marker: REPAIR, task: "1.a", tools: FULL_TOOLS, brief: "Repair only your original implementation scope" },
+			{ marker: REVERIFY, task: "2.a", tools: READONLY_TOOLS, brief: "Original rejected acceptance remains binding" },
+		];
+		for (const { marker, task, tools, brief } of continuations) {
+			const calls = fh.calls.filter((call) => call.prompt.includes(marker));
+			expect(calls).toHaveLength(1);
+			const call = calls[0]!;
+			expect(call.prompt).toContain(EXECUTE(task));
+			expect(call.prompt).toContain(brief);
+			expect(call.prompt).toContain(COLLABORATION_OUTCOME_INSTRUCTION);
+			for (const envelope of ["# ORIGINAL REQUEST", "UPSTREAM/HANDOFF CONTEXT", "Collaboration artifacts:", "Delegation plan:", "All finished task reports:", "## COMPLETED DEPENDENCY"]) {
+				expect(call.prompt).not.toContain(envelope);
+			}
+			expect(call.spawn).toBe("next");
+			expect(call.tools).toBe(tools);
+			const initial = fh.calls.find((candidate) => candidate.prompt.includes(EXECUTE(task)))!;
+			expect(initial.prompt).toContain("# ORIGINAL REQUEST");
+			expect(initial.prompt).toContain("UPSTREAM/HANDOFF CONTEXT");
+			expect(call.sessionDir).toBe(initial.sessionDir);
+			if (marker !== RETRY) expect(call.prompt).toContain("acceptance rejected: missing required branch");
+		}
+		expect(fh.calls.filter((call) => call.prompt.includes(FINAL))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8")).ok).toBe(true);
+	}, 20_000);
+
+	test("owner repair bounds large rejection evidence without truncating its saved report", async () => {
+		const fh = makeFixture();
+		const rejection = "acceptance rejected: required branch missing\n" + "x".repeat(12_000)
+			+ "\nEND OF REJECTION\n" + outcome("blocked", "branch missing", { repair_target: "1.a" });
+		expect(rejection.length).toBeGreaterThan(10_000);
+		await fh.run(script({
+			plan: planJson([
+				{ id: "1.a", assignee: "sol", description: "implement", depends_on: [], mode: "write" },
+				{ id: "2.a", assignee: "terra", description: "verify acceptance", depends_on: ["1.a"], mode: "read" },
+				{ id: "3.a", assignee: "fable", description: "audit", depends_on: ["2.a"], mode: "read" },
+			]),
+			execute: (call) => {
+				if (call.prompt.includes(EXECUTE("2.a"))) return rejection;
+				if (/executing delegated task/.test(call.prompt)) return outcome("completed", "task done");
+				return undefined;
+			},
+		}));
+		const repairs = fh.calls.filter((call) => call.prompt.includes(REPAIR));
+		expect(repairs).toHaveLength(1);
+		const prompt = repairs[0]!.prompt;
+		// 4,000 characters of evidence plus the continuation and outcome contracts.
+		expect(prompt.length).toBeLessThan(6_000);
+		expect(prompt).toContain("acceptance rejected: required branch missing");
+		expect(prompt).toContain("chars elided]");
+		expect(prompt).not.toContain("END OF REJECTION");
+		expect(prompt).toContain(COLLABORATION_OUTCOME_INSTRUCTION);
+		expect(readFileSync(join(fh.reportsDir, "2.a-attempt-1.md"), "utf8")).toBe(rejection);
+		expect(fh.calls.filter((call) => call.prompt.includes(REVERIFY))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8")).ok).toBe(true);
+	}, 20_000);
+
 	test("a blocked task never issues a phase final child call", async () => {
 		const fh = makeFixture();
 		await fh.run(script({
