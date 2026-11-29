@@ -89,6 +89,21 @@ describe("orchestration contracts", () => {
     expect(collaborationRun).toContain("tools: write ? FULL_TOOLS : READONLY_TOOLS");
   });
 
+  test("collaboration spend is bounded: phase 4 integrates, it does not re-verify; plans stay lean", () => {
+    // The locked fusion eval flagged quad/05-calc cost $0.91 -> $2.23 on an unchanged
+    // commit: the phase-4 architect turn re-ran the full validation sweep its own
+    // delegated verifier tasks had already accepted, while delegation stacked
+    // re-checking write tasks. These markers pin the prompt contract that forbids
+    // both duplications; removing them regresses the cost bar.
+    const coordinate = prompt("USER_PROMPT_COLLAB_COORDINATE.md");
+    expect(coordinate).toContain("do not repeat validations they already ran");
+    expect(coordinate).toContain("integration, not re-verification");
+    expect(coordinate).toContain("validate only what you yourself change");
+    const delegate = prompt("USER_PROMPT_COLLAB_DELEGATE.md");
+    expect(delegate).toContain("Keep the plan lean");
+    expect(delegate).toContain("At most one write-mode task per deliverable runs its full validation");
+  });
+
   test("lanes: builders write in parallel worktrees, only the architect writes the checkout", () => {
     // Every builder child runs with FULL tools but its cwd is its own lane, never ctx.cwd.
     expect(source).toContain("cwd: lane.path");
