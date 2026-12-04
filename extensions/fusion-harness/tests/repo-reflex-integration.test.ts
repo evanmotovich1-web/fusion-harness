@@ -459,15 +459,17 @@ describe("/fh-collaborate repository reflexes", () => {
 			expect(JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8")).ok).toBe(false);
 		});
 	}
-	test("repairs repeat without a cap while each rejection carries new evidence", async () => {
+	test("repairs converge within the one-cycle per-verifier budget", async () => {
 		repairFixture = true;
-		rejectionsBeforeFix = 3;
+		rejectionsBeforeFix = 1;
 		const fh = harness(repo());
-		await fh.run("repair until accepted");
-		expect(calls.filter((call) => call.prompt.includes("OWNER REPAIR"))).toHaveLength(3);
-		expect(calls.filter((call) => call.prompt.includes("executing delegated task 2.a"))).toHaveLength(4);
-		expect(calls.some((call) => call.prompt.includes("executing delegated task 3.a"))).toBe(true);
-		expect(JSON.parse(readFileSync(join(fh.artifacts, "collaborate/repairs.json"), "utf8"))).toHaveLength(3);
+		await fh.run("repair within the per-verifier budget");
+		expect(repairFixed).toBe(true);
+		expect(calls.filter((call) => call.prompt.includes("OWNER REPAIR"))).toHaveLength(1);
+		expect(calls.filter((call) => call.prompt.includes("executing delegated task 2.a"))).toHaveLength(2);
+		expect(calls.filter((call) => call.prompt.includes("executing delegated task 3.a"))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(join(fh.artifacts, "collaborate/repairs.json"), "utf8"))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8")).ok).toBe(true);
 	});
 	test("a no_op owner repair still sends the verifier back to re-read the files", async () => {
 		repairFixture = true;

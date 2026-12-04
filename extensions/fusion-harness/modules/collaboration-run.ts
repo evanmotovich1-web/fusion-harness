@@ -56,6 +56,8 @@ const SHA40_RE = /^[0-9a-f]{40}$/i;
 const REMOTE_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const BRANCH_NAME_RE = /^[A-Za-z0-9._/-]+$/;
 const TASKBOARD_WIDGET = `${CUSTOM_TYPE}-taskboard`;
+/** One owner-repair cycle per verifier, then a final-round reverify. LLM rejection text is never byte-identical, so identical-rejection was not a cost bound. */
+export const MAX_REPAIR_CYCLES_PER_VERIFIER = 1;
 
 export function parsePublishTo(publishTo: string): { remote: string; branch: string; targetRef: string } {
 	const trimmed = publishTo.trim();
@@ -635,13 +637,15 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 			renderBoard();
 			if (!inFlight.size) {
 				// Owner repair: a read-mode verifier rejected its write-mode dependency and named it.
-				// No cycle cap and no per-cycle prompt — repairs repeat while the verifier keeps
-				// producing NEW rejection evidence. An identical rejection means no progress: stop.
+				// Per-verifier budget MAX_REPAIR_CYCLES_PER_VERIFIER (1), then a final-round reverify
+				// that must decide against the original acceptance. Identical-rejection stop is kept
+				// but is not a cost bound: LLM reports are never byte-identical (quad/05-calc $1.43–$3.05
+				// with an F5 cycle on unchanged code; local/04-lru $0.29 → $6.00).
 				const repair = admissionFailure ? undefined : plan.tasks.map((verifier) => {
 					const outcome = taskStates[verifier.id] === "blocked" ? taskOutcomes.get(verifier.id) : undefined;
 					const owner = outcome?.repair_target ? plan.tasks.find((task) => task.id === outcome.repair_target) : undefined;
 					const rejection = taskReports.get(verifier.id) ?? "";
-					const eligible = verifier.mode === "read" && owner?.mode === "write" && owner.assignee !== verifier.assignee && verifier.depends_on.includes(owner.id) && (taskStates[owner.id] === "completed" || taskStates[owner.id] === "no_op") && lastRejection.get(verifier.id) !== rejection;
+					const eligible = verifier.mode === "read" && owner?.mode === "write" && owner.assignee !== verifier.assignee && verifier.depends_on.includes(owner.id) && (taskStates[owner.id] === "completed" || taskStates[owner.id] === "no_op") && lastRejection.get(verifier.id) !== rejection && (repairCycles.get(verifier.id) ?? 0) < MAX_REPAIR_CYCLES_PER_VERIFIER;
 					return eligible ? { verifier, owner: owner!, rejection } : undefined;
 				}).find(Boolean);
 				if (repair && !stopper.stopped()) {
@@ -663,7 +667,8 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 							}
 						}
 						taskStates[verifier.id] = "reading";
-						await executeTask(verifier, `Reverification after owner repair cycle ${cycle}. Original rejected acceptance remains binding:\n${rejection}`);
+						const reverifyBrief = `Reverification after owner repair cycle ${cycle}. Original rejected acceptance remains binding:\n${rejection}`;
+						await executeTask(verifier, cycle >= MAX_REPAIR_CYCLES_PER_VERIFIER ? `${reverifyBrief}\nFINAL ROUND — the repair budget is spent: no further owner repair will run. Decide now strictly against the task's declared outputs and the originally rejected acceptance: report completed if they are met, introducing no new or stricter criteria; otherwise blocked.` : reverifyBrief);
 						if (taskStates[verifier.id] === "completed") {
 							// From the DAG, not skippedBy: a repeat rejection records no newly skipped ids.
 							for (const id of collaborationDescendantIds(plan.tasks, verifier.id)) if (taskStates[id] === "skipped") taskStates[id] = "pending";

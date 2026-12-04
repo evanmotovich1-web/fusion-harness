@@ -6,7 +6,7 @@
  *   - a blocked graph never reaches phase-4 integration (final child call)
  *   - needs_decision fails closed when escalate returns undefined
  *   - a malformed read report is retried once; a malformed write never is
- *   - the repair loop stops on an identical rejection and repeats on new evidence
+ *   - the repair loop stops on an identical rejection and is bounded by a per-verifier repair budget
  *   - an abort during planning starts no execute, digest, or final child
  *   - two write-mode child calls never overlap (single-writer invariant)
  */
@@ -311,7 +311,7 @@ describe("runCollaboration (scripted ports)", () => {
 		expect(readFileSync(join(fh.collabDir, "final.md"), "utf8")).toContain("BLOCKED");
 	}, 20_000);
 
-	test("a new rejection may repeat the repair cycle", async () => {
+	test("a new rejection is bounded by the per-verifier repair budget", async () => {
 		const fh = makeFixture();
 		let rejections = 0;
 		const evidence = ["defect A", "defect B", "defect B"];
@@ -337,14 +337,44 @@ describe("runCollaboration (scripted ports)", () => {
 				return text;
 			},
 		}));
-		expect(fh.calls.filter((call) => call.prompt.includes(REPAIR))).toHaveLength(2);
-		expect(fh.calls.filter((call) => call.prompt.includes(REVERIFY))).toHaveLength(2);
-		expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("1.a")))).toHaveLength(3);
-		expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("2.a")))).toHaveLength(3);
+		expect(fh.calls.filter((call) => call.prompt.includes(REPAIR))).toHaveLength(1);
+		expect(fh.calls.filter((call) => call.prompt.includes(REVERIFY))).toHaveLength(1);
+		expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("1.a")))).toHaveLength(2);
+		expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("2.a")))).toHaveLength(2);
 		expect(fh.calls.some((call) => call.prompt.includes(FINAL))).toBe(false);
-		expect(JSON.parse(readFileSync(join(fh.collabDir, "repairs.json"), "utf8"))).toHaveLength(2);
+		expect(fh.calls.filter((call) => call.prompt.includes(DIGEST))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(join(fh.collabDir, "repairs.json"), "utf8"))).toHaveLength(1);
 		expect(readFileSync(join(fh.collabDir, "final.md"), "utf8")).toContain("BLOCKED");
 	}, 20_000);
+
+	test("an endlessly fresh rejection is bounded by the repair budget", async () => {
+		const fh = makeFixture();
+		let rejectionNumber = 0;
+		const rejection = () => `acceptance rejected: defect #${++rejectionNumber}\n\n` + outcome("blocked", "acceptance rejected", { repair_target: "1.a" });
+		await fh.run(script({
+			plan: planJson([
+				{ id: "1.a", assignee: "sol", description: "implement", depends_on: [], mode: "write" },
+				{ id: "2.a", assignee: "terra", description: "verify acceptance", depends_on: ["1.a"], mode: "read" },
+				{ id: "3.a", assignee: "fable", description: "release", depends_on: ["2.a"], mode: "write" },
+			]),
+			execute: (call) => {
+				if (call.prompt.includes(EXECUTE("1.a"))) return outcome("completed", "implemented");
+				if (call.prompt.includes(EXECUTE("2.a"))) return rejection();
+				return undefined;
+			},
+			repair: () => outcome("completed", "repair executed"),
+			reverify: () => rejection(),
+		}));
+		const verifierCalls = fh.calls.filter((call) => call.prompt.includes(EXECUTE("2.a")));
+		expect(fh.calls.filter((call) => call.prompt.includes(REPAIR))).toHaveLength(1);
+		expect(verifierCalls).toHaveLength(2);
+		expect(verifierCalls.at(-1)!.prompt).toContain("FINAL ROUND");
+		expect(verifierCalls.at(-1)!.prompt).toContain(REVERIFY);
+		expect(fh.calls.some((call) => call.prompt.includes(FINAL))).toBe(false);
+		expect(fh.calls.filter((call) => call.prompt.includes(DIGEST))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(join(fh.collabDir, "repairs.json"), "utf8"))).toHaveLength(1);
+		expect(readFileSync(join(fh.collabDir, "final.md"), "utf8")).toContain("BLOCKED");
+	}, 10_000);
 
 	test("abort during planning starts no execute or final child", async () => {
 		const fh = makeFixture();
