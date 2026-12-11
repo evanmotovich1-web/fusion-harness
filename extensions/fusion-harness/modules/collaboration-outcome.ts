@@ -44,11 +44,17 @@ export interface AppliedCollaborationOutcome {
 	decisionRequest?: CollaborationDecisionRequest & { taskId: string };
 }
 
+export interface CollaborationOwnerRepair<T extends Pick<CollaborationTask, "id" | "assignee" | "mode">> {
+	verifier: T;
+	owner: T;
+	rejection: string;
+}
+
 export const COLLABORATION_OUTCOME_INSTRUCTION = [
 	"End the report with exactly one metadata line using this format:",
 	`${COLLABORATION_OUTCOME_PREFIX} {"schema_version":1,"status":"completed","summary":"short factual result"}`,
 	'Allowed status values are "completed", "no_op", "blocked", and "needs_decision".',
-	'Only for a completed verification that rejects implementation acceptance, use status "blocked" and repair_target: "<direct implementation dependency id>". Never nominate repair for missing permission, budget, human decisions, unavailable tools, or uncertain execution. Completed execution is not accepted delivery.',
+	'Only for a rejection of implementation acceptance — a completed verification, or a write task blocked because another task\'s implementation is missing work — use status "blocked" and repair_target: "<id of the completed write-mode task whose implementation must change>". Never nominate repair for missing permission, budget, human decisions, unavailable tools, or uncertain execution. Completed execution is not accepted delivery.',
 	'For "needs_decision", also include exactly one decision object: {"question":"...","options":["...","..."]}.',
 	"The final metadata line is mandatory. Prose without valid metadata fails closed.",
 ].join("\n");
@@ -236,6 +242,37 @@ export function selectCollaborationDecisionRequest(
 		if (outcome?.status === "needs_decision") {
 			return { taskId: task.id, summary: outcome.summary, ...outcome.decision! };
 		}
+	}
+	return undefined;
+}
+
+/**
+ * First blocked nominator in plan order whose stored outcome names a settled
+ * write-mode owner on another slot, with new rejection evidence.
+ * Write-mode nominators and owners that are not direct depends_on are eligible:
+ * council/05-calc 1.b (write tests) routed an underscore lexer fix to 1.a.
+ */
+export function selectCollaborationOwnerRepair<T extends Pick<CollaborationTask, "id" | "assignee" | "mode">>(
+	tasks: readonly T[],
+	states: Readonly<CollaborationTaskStates>,
+	outcomes: ReadonlyMap<string, CollaborationTaskOutcome>,
+	reports: ReadonlyMap<string, string>,
+	lastRejection: ReadonlyMap<string, string>,
+): CollaborationOwnerRepair<T> | undefined {
+	for (const verifier of tasks) {
+		if (states[verifier.id] !== "blocked") continue;
+		const targetId = outcomes.get(verifier.id)?.repair_target;
+		if (!targetId) continue;
+		const owner = tasks.find((task) => task.id === targetId);
+		if (!owner) continue;
+		if (owner.id === verifier.id) continue;
+		if (owner.mode !== "write") continue;
+		if (owner.assignee === verifier.assignee) continue;
+		const ownerState = states[owner.id];
+		if (ownerState !== "completed" && ownerState !== "no_op") continue;
+		const rejection = reports.get(verifier.id) ?? "";
+		if (lastRejection.get(verifier.id) === rejection) continue;
+		return { verifier, owner, rejection };
 	}
 	return undefined;
 }

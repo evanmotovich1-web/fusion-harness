@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { pressureWarning, resourceSample } from "../../../evals/fusion-eval/loop.ts";
 
-describe("resourceSample", () => {
+// resourceSample shells out to `ps`, which the loop's fix/gate sandbox denies (EPERM), so the
+// sampling test cannot observe real processes there. It tests evals/ code — a path no fix may
+// change — and still runs in full in every unsandboxed `bun test` (see eval-loop-real.test.ts).
+const NESTED = Boolean(process.env.FH_IN_SANDBOX);
+
+describe.skipIf(NESTED)("resourceSample", () => {
 	test("records time, load and the biggest processes", () => {
 		const s = resourceSample(new Date("2026-10-01T00:00:00Z")) as any;
 		expect(s.at).toBe("2026-10-01T00:00:00.000Z");
