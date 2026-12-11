@@ -284,6 +284,84 @@ describe("runCollaboration (scripted ports)", () => {
 		expect(fh.calls.some((call) => call.prompt.includes(FINAL))).toBe(false);
 	}, 20_000);
 
+	for (const { label, dependsOn } of [
+		{ label: "with a direct dependency", dependsOn: ["1.a"] },
+		{ label: "without a direct dependency", dependsOn: [] },
+	]) {
+		test(`write-task acceptance rejection routes to its implementation owner ${label}`, async () => {
+			const fh = makeFixture();
+			let repaired = false;
+			const plan = planJson([
+				{ id: "1.a", assignee: "sol", description: "implement", depends_on: [], mode: "write" },
+				{ id: "1.b", assignee: "terra", description: "extend the tests", depends_on: dependsOn, mode: "write" },
+				{ id: "3.a", assignee: "fable", description: "integrate", depends_on: ["1.b"], mode: "write" },
+			]);
+			// Match task identity, not the repair-loop's reverification wording.
+			await fh.run((call) => {
+				if (call.prompt.includes(DELEGATE)) return plan;
+				if (call.prompt.includes(DIGEST)) return "blocked digest summary";
+				if (call.prompt.includes(REPAIR)) {
+					repaired = true;
+					return outcome("completed", "implementation repaired");
+				}
+				if (call.prompt.includes(EXECUTE("1.a"))) return outcome("completed", "implemented");
+				if (call.prompt.includes(EXECUTE("1.b"))) {
+					return repaired
+						? outcome("completed", "all tests pass after implementation repair")
+						: "85 tests executed: 79 passed and six errored. Implementation repair belongs to 1.a.\n\n"
+							+ outcome("blocked", "six tests error, the implementation change routes to 1.a", { repair_target: "1.a" });
+				}
+				if (call.prompt.includes(EXECUTE("3.a"))) return outcome("completed", "integrated");
+				if (call.prompt.includes(FINAL)) return "final integration done";
+				return `${call.slot} proposal`;
+			});
+			const summary = JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8"));
+			const repairs = fh.calls.filter((call) => call.prompt.includes(REPAIR));
+			// Keep these together so a regression reports the entire blocked path.
+			expect({
+				ownerRepairCalls: repairs.length,
+				blockedDigestCalls: fh.calls.filter((call) => call.prompt.includes(DIGEST)).length,
+				ok: summary.ok,
+			}).toEqual({ ownerRepairCalls: 1, blockedDigestCalls: 0, ok: true });
+			expect(repairs[0]!.slot).toBe("sol");
+			expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("1.a")))).toHaveLength(2);
+			const testCalls = fh.calls.filter((call) => call.prompt.includes(EXECUTE("1.b")));
+			expect(testCalls).toHaveLength(2);
+			expect(testCalls.every((call) => call.tools === FULL_TOOLS)).toBe(true);
+			expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("3.a")))).toHaveLength(1);
+			expect(fh.calls.filter((call) => call.prompt.includes(FINAL))).toHaveLength(1);
+			expect(fh.maxWriteOverlap()).toBe(1);
+			expect(summary.maxConcurrentWriteEnabledChildren).toBe(1);
+		}, 20_000);
+	}
+
+	test("write-task block without a repair target remains blocked", async () => {
+		const fh = makeFixture();
+		await fh.run(script({
+			plan: planJson([
+				{ id: "1.a", assignee: "sol", description: "implement", depends_on: [], mode: "write" },
+				{ id: "1.b", assignee: "terra", description: "extend the tests", depends_on: ["1.a"], mode: "write" },
+				{ id: "3.a", assignee: "fable", description: "integrate", depends_on: ["1.b"], mode: "write" },
+			]),
+			execute: (call) => {
+				if (call.prompt.includes(EXECUTE("1.a"))) return outcome("completed", "implemented");
+				if (call.prompt.includes(EXECUTE("1.b"))) return outcome("blocked", "validation unavailable");
+				if (call.prompt.includes(EXECUTE("3.a"))) return outcome("completed", "integrated");
+				return undefined;
+			},
+		}));
+		expect(fh.calls.filter((call) => call.prompt.includes(REPAIR))).toHaveLength(0);
+		const digest = fh.calls.filter((call) => call.prompt.includes(DIGEST));
+		expect(digest).toHaveLength(1);
+		expect(digest[0]!.tools).toBe("read,grep,find,ls");
+		expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("1.b")))).toHaveLength(1);
+		expect(fh.calls.some((call) => call.prompt.includes(EXECUTE("3.a")))).toBe(false);
+		expect(fh.calls.some((call) => call.prompt.includes(FINAL))).toBe(false);
+		const summary = JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8"));
+		expect(summary.ok).toBe(false);
+		expect(summary.taskStates["1.b"]).toBe("blocked");
+	}, 20_000);
+
 	test("an identical rejection stops repair", async () => {
 		const fh = makeFixture();
 		const rejection = () => `acceptance rejected: the same defect\n\n` + outcome("blocked", "acceptance rejected", { repair_target: "1.a" });

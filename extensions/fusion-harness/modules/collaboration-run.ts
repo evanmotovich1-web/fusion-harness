@@ -16,6 +16,7 @@ import {
 	initializeCollaborationTaskStates,
 	parseCollaborationTaskOutcome,
 	selectCollaborationDecisionRequest,
+	selectCollaborationOwnerRepair,
 	selectStartableCollaborationTasks,
 	type CollaborationTaskOutcome,
 	type CollaborationTaskStates,
@@ -634,16 +635,13 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 			}
 			renderBoard();
 			if (!inFlight.size) {
-				// Owner repair: a read-mode verifier rejected its write-mode dependency and named it.
-				// No cycle cap and no per-cycle prompt — repairs repeat while the verifier keeps
-				// producing NEW rejection evidence. An identical rejection means no progress: stop.
-				const repair = admissionFailure ? undefined : plan.tasks.map((verifier) => {
-					const outcome = taskStates[verifier.id] === "blocked" ? taskOutcomes.get(verifier.id) : undefined;
-					const owner = outcome?.repair_target ? plan.tasks.find((task) => task.id === outcome.repair_target) : undefined;
-					const rejection = taskReports.get(verifier.id) ?? "";
-					const eligible = verifier.mode === "read" && owner?.mode === "write" && owner.assignee !== verifier.assignee && verifier.depends_on.includes(owner.id) && (taskStates[owner.id] === "completed" || taskStates[owner.id] === "no_op") && lastRejection.get(verifier.id) !== rejection;
-					return eligible ? { verifier, owner: owner!, rejection } : undefined;
-				}).find(Boolean);
+				// Owner repair: a blocked task of any mode that nominates a settled write-mode
+				// owner on another slot triggers repair. No cycle cap and no per-cycle prompt —
+				// repairs repeat while the verifier keeps producing NEW rejection evidence.
+				// An identical rejection means no progress: stop.
+				const repair = admissionFailure
+					? undefined
+					: selectCollaborationOwnerRepair(plan.tasks, taskStates, taskOutcomes, taskReports, lastRejection);
 				if (repair && !stopper.stopped()) {
 					const { verifier, owner, rejection } = repair;
 					lastRejection.set(verifier.id, rejection);
@@ -652,7 +650,7 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 					repairLog.push({ owner: owner.id, verifier: verifier.id, cycle, childTimeoutMs: h.childTimeoutMs(), startedAt: Date.now() });
 					await h.save(collabDir, "repairs.json", JSON.stringify(repairLog, null, 2));
 					taskStates[owner.id] = "writing";
-					await executeTask(owner, `OWNER REPAIR — cycle ${cycle}. Repair only your original implementation scope; no live/release, publication, new permissions or weakened acceptance. Rejection evidence:\n${rejection}`);
+					await executeTask(owner, `OWNER REPAIR — cycle ${cycle}. Repair the rejected acceptance in the files your task owns; never edit another task's files; no live/release, publication, new permissions or weakened acceptance. Rejection evidence:\n${rejection}`);
 					if (!stopper.stopped() && (taskStates[owner.id] === "completed" || taskStates[owner.id] === "no_op")) {
 						// A completed repair changed the owner's output: every other accepted descendant is stale.
 						// A no_op repair (the owner says the fix already landed) changed nothing, but the verifier
@@ -662,8 +660,11 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 								if (id !== verifier.id && taskStates[id] === "completed") taskStates[id] = "pending";
 							}
 						}
-						taskStates[verifier.id] = "reading";
-						await executeTask(verifier, `Reverification after owner repair cycle ${cycle}. Original rejected acceptance remains binding:\n${rejection}`);
+						taskStates[verifier.id] = verifier.mode === "read" ? "reading" : "writing";
+						const reexecutionBrief = verifier.mode === "read"
+							? `Reverification after owner repair cycle ${cycle}. Original rejected acceptance remains binding:\n${rejection}`
+							: `Re-execution after owner repair cycle ${cycle}. The dependency you nominated was repaired; finish your own task now. Your original block reason remains binding:\n${rejection}`;
+						await executeTask(verifier, reexecutionBrief);
 						if (taskStates[verifier.id] === "completed") {
 							// From the DAG, not skippedBy: a repeat rejection records no newly skipped ids.
 							for (const id of collaborationDescendantIds(plan.tasks, verifier.id)) if (taskStates[id] === "skipped") taskStates[id] = "pending";
