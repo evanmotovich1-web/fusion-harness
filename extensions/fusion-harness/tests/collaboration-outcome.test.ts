@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CollaborationTask } from "../modules/collaboration-graph.ts";
 import {
+	COLLABORATION_OUTCOME_INSTRUCTION,
 	COLLABORATION_OUTCOME_PREFIX,
 	applyCollaborationTaskOutcome,
 	formatCollaborationTaskOutcome,
@@ -26,6 +27,12 @@ const outcome = (status: CollaborationTaskOutcome["status"], summary = "measured
 });
 
 describe("collaboration task outcome parser", () => {
+	test("outcome instructions reserve decisions for completion gates", () => {
+		expect(COLLABORATION_OUTCOME_INSTRUCTION).toContain('"needs_decision" is only for a decision that genuinely gates task completion');
+		expect(COLLABORATION_OUTCOME_INSTRUCTION).toContain("An uncontracted edge case, optional improvement, or documented ambiguity that does not affect mandated behavior");
+		expect(COLLABORATION_OUTCOME_INSTRUCTION).toContain('report "completed" or "no_op" and document the assumption in summary');
+	});
+
 	test("parses the sole final metadata line and preserves report prose", () => {
 		const parsed = parseCollaborationTaskOutcome([
 			"Changed the scheduler.",

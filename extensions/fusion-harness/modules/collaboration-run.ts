@@ -15,7 +15,6 @@ import {
 	collaborationDescendantIds,
 	initializeCollaborationTaskStates,
 	parseCollaborationTaskOutcome,
-	selectCollaborationDecisionRequest,
 	selectStartableCollaborationTasks,
 	type CollaborationTaskOutcome,
 	type CollaborationTaskStates,
@@ -549,13 +548,13 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 				maxConcurrentWriteEnabledChildren = Math.max(maxConcurrentWriteEnabledChildren, activeWriters);
 			}
 			const executePrompt = `${write && packet.captureEnabled ? withKnowledge(collabExecutePrompt(slot, prompt, task, taskHandoff(task)), { ...packet, promptBlock: "" }, { writeCapable: true }) : collabExecutePrompt(slot, prompt, task, taskHandoff(task))}\n\n${COLLABORATION_OUTCOME_INSTRUCTION}`;
+			const onQuotaWait = (waitMs: number, error: string) => {
+				quotaWaits.push({ taskId: task.id, slot: slot.id, error: error.slice(0, 300), waitMs, at: Date.now() });
+				void h.save(collabDir, "quota-waits.json", JSON.stringify(quotaWaits, null, 2));
+				setStatus(CUSTOM_TYPE, `collaborate: ${task.id} (${slot.id}) hit a provider quota — retrying at ${new Date(Date.now() + waitMs).toLocaleTimeString()}`);
+			};
 			try {
 				// runChild already waits out a provider quota (429) and reruns; here we only surface it.
-				const onQuotaWait = (waitMs: number, error: string) => {
-					quotaWaits.push({ taskId: task.id, slot: slot.id, error: error.slice(0, 300), waitMs, at: Date.now() });
-					void h.save(collabDir, "quota-waits.json", JSON.stringify(quotaWaits, null, 2));
-					setStatus(CUSTOM_TYPE, `collaborate: ${task.id} (${slot.id}) hit a provider quota — retrying at ${new Date(Date.now() + waitMs).toLocaleTimeString()}`);
-				};
 				await runChild({ run, prompt: withHarnessRepoState(executePrompt + `\n${repairBrief}`, repoCardMarkdown), systemPrompt: slot.systemPrompt, appendSystemPrompts: slot.appendSystemPrompts, tools: write ? FULL_TOOLS : READONLY_TOOLS, thinking: slot.thinking, spawn: "next", signal: stopper.signal, onQuotaWait });
 			} finally {
 				if (write) activeWriters--;
@@ -594,12 +593,47 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 					await h.save(reportsDir, `${skippedId}-skipped.md`, taskReports.get(skippedId)!);
 				}
 				if (outcome.status === "needs_decision") {
-					const decision = selectCollaborationDecisionRequest(plan!.tasks, taskOutcomes);
+					const decision = outcome.decision
+						? { taskId: task.id, summary: outcome.summary, ...outcome.decision }
+						: undefined;
 					const choice = decision ? await escalateOnce(ctx, decision.question, decision.options) : undefined;
 					if (choice) await h.save(reportsDir, `${task.id}-decision.json`, JSON.stringify({ taskId: task.id, choice, ...decision }, null, 2));
-					executionFailure ??= decision
-						? `needs_decision from ${decision.taskId}: ${decision.question} [${decision.options.join(" | ")}]${choice ? ` → ${choice}` : " (fail closed without UI)"}`
-						: `needs_decision from ${task.id}`;
+					if (!choice && !write && !stopper.stopped() && decision) {
+						await runChild({
+							run,
+							prompt: withHarnessRepoState(`${executePrompt}\n\nREAD-ONLY DECISION RETRY: previous needs_decision from ${task.id}: ${decision.question} [${decision.options.join(" | ")}]. No owner is available to answer. Resolve it only by choosing an option that requires no new permission, authorization, release or publication and preserves currently verified behavior. Otherwise return needs_decision again.`, repoCardMarkdown),
+							systemPrompt: slot.systemPrompt,
+							appendSystemPrompts: slot.appendSystemPrompts,
+							tools: READONLY_TOOLS,
+							thinking: slot.thinking,
+							spawn: "next",
+							signal: stopper.signal,
+							onQuotaWait,
+						});
+						const retryOk = runOk(run) && !stopper.stopped();
+						const retryReport = retryOk ? run.text : `FAILED: ${runError(run)}`;
+						await h.save(reportsDir, `${task.id}-decision-attempt-${attempt}.md`, retryReport);
+						let retryOutcome: CollaborationTaskOutcome | undefined;
+						if (retryOk) {
+							try { retryOutcome = parseCollaborationTaskOutcome(run.text).outcome; }
+							catch { /* keep fail-closed */ }
+						}
+						if (retryOutcome && (retryOutcome.status === "completed" || retryOutcome.status === "no_op")) {
+							taskStates = { ...taskStates, [task.id]: "reading" };
+							const retried = applyCollaborationTaskOutcome(plan!.tasks, taskStates, task.id, retryOutcome);
+							taskStates = retried.states;
+							taskOutcomes.set(task.id, retryOutcome);
+							skippedBy.set(task.id, retried.skippedTaskIds);
+							outcome = retryOutcome;
+							rawReport = retryReport;
+						} else {
+							executionFailure ??= `needs_decision from ${decision.taskId}: ${decision.question} [${decision.options.join(" | ")}] (fail closed without UI)`;
+						}
+					} else {
+						executionFailure ??= decision
+							? `needs_decision from ${decision.taskId}: ${decision.question} [${decision.options.join(" | ")}]${choice ? ` → ${choice}` : " (fail closed without UI)"}`
+							: `needs_decision from ${task.id}`;
+					}
 				}
 			} else {
 				taskOutcomes.delete(task.id);
