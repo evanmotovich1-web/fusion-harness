@@ -48,6 +48,8 @@ export const COLLABORATION_OUTCOME_INSTRUCTION = [
 	"End the report with exactly one metadata line using this format:",
 	`${COLLABORATION_OUTCOME_PREFIX} {"schema_version":1,"status":"completed","summary":"short factual result"}`,
 	'Allowed status values are "completed", "no_op", "blocked", and "needs_decision".',
+	'"needs_decision" is only for a decision that genuinely gates task completion, such as missing permission, human approval, budget, or release/publication authorization.',
+	'An uncontracted edge case, optional improvement, or documented ambiguity that does not affect mandated behavior is not a gating decision: report "completed" or "no_op" and document the assumption in summary.',
 	'Only for a completed verification that rejects implementation acceptance, use status "blocked" and repair_target: "<direct implementation dependency id>". Never nominate repair for missing permission, budget, human decisions, unavailable tools, or uncertain execution. Completed execution is not accepted delivery.',
 	'For "needs_decision", also include exactly one decision object: {"question":"...","options":["...","..."]}.',
 	"The final metadata line is mandatory. Prose without valid metadata fails closed.",

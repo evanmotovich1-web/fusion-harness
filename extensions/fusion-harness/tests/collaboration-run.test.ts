@@ -251,6 +251,75 @@ describe("runCollaboration (scripted ports)", () => {
 		expect(summary.executionFailure).toContain("fail closed without UI");
 	}, 20_000);
 
+	test("headless read needs_decision retry can complete and unblocks final integration", async () => {
+		// Eval run council/03-intervals: a cross-review asked about an uncontracted
+		// zero-length busy interval, fail-closed without UI, and skipped 3.a.
+		const fh = makeFixture();
+		const question = "How should free_slots treat a zero-length busy interval inside the day?";
+		const options = [
+			"Treat it as consuming no duration and retain the current implementation and tests.",
+			"Define point-coverage semantics and update the implementation and tests accordingly.",
+		];
+		let reviewCalls = 0;
+		await fh.run(script({
+			plan: planJson([
+				{ id: "1.a", assignee: "sol", description: "implement", depends_on: [], mode: "write" },
+				{ id: "2.a", assignee: "terra", description: "cross-review", depends_on: ["1.a"], mode: "read" },
+				{ id: "3.a", assignee: "fable", description: "final integration", depends_on: ["2.a"], mode: "write" },
+			]),
+			execute: (call) => {
+				if (call.prompt.includes(EXECUTE("1.a"))) return outcome("completed", "implemented");
+				if (call.prompt.includes(EXECUTE("2.a"))) {
+					reviewCalls++;
+					return reviewCalls === 1
+						? outcome("needs_decision", "uncontracted zero-length busy interval", { decision: { question, options } })
+						: outcome("no_op", "retain current implementation and tests");
+				}
+				if (call.prompt.includes(EXECUTE("3.a"))) return outcome("completed", "integrated");
+				return undefined;
+			},
+		}));
+		expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("2.a")))).toHaveLength(2);
+		expect(fh.calls.some((call) => call.prompt.includes("READ-ONLY DECISION RETRY"))).toBe(true);
+		expect(fh.calls.some((call) => call.prompt.includes(EXECUTE("3.a")))).toBe(true);
+		expect(fh.calls.filter((call) => call.prompt.includes(FINAL))).toHaveLength(1);
+		expect(existsSync(join(fh.reportsDir, "2.a-decision.json"))).toBe(false);
+		const summary = JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8"));
+		expect(summary.ok).toBe(true);
+		expect(summary.executionFailure).toBeUndefined();
+	}, 20_000);
+
+	test("headless read needs_decision retry that still needs a decision fails closed", async () => {
+		const fh = makeFixture();
+		const question = "How should free_slots treat a zero-length busy interval inside the day?";
+		const options = [
+			"Treat it as consuming no duration and retain the current implementation and tests.",
+			"Define point-coverage semantics and update the implementation and tests accordingly.",
+		];
+		const result = await fh.run(script({
+			plan: planJson([
+				{ id: "1.a", assignee: "sol", description: "implement", depends_on: [], mode: "write" },
+				{ id: "2.a", assignee: "terra", description: "cross-review", depends_on: ["1.a"], mode: "read" },
+				{ id: "3.a", assignee: "fable", description: "final integration", depends_on: ["2.a"], mode: "write" },
+			]),
+			execute: (call) => {
+				if (call.prompt.includes(EXECUTE("1.a"))) return outcome("completed", "implemented");
+				if (call.prompt.includes(EXECUTE("2.a"))) return outcome("needs_decision", "uncontracted zero-length busy interval", { decision: { question, options } });
+				if (call.prompt.includes(EXECUTE("3.a"))) return outcome("completed", "integrated");
+				return undefined;
+			},
+		}));
+		expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("2.a")))).toHaveLength(2);
+		expect(fh.calls.some((call) => call.prompt.includes(EXECUTE("3.a")))).toBe(false);
+		expect(fh.calls.some((call) => call.prompt.includes(FINAL))).toBe(false);
+		expect(fh.calls.filter((call) => call.prompt.includes(DIGEST))).toHaveLength(1);
+		expect(result.hostRecovery).toBeDefined();
+		const summary = JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8"));
+		expect(summary.ok).toBe(false);
+		expect(summary.executionFailure).toContain("needs_decision from 2.a");
+		expect(summary.executionFailure).toContain("fail closed without UI");
+	}, 20_000);
+
 	test("a read with a bad outcome is retried once and a write is not retried", async () => {
 		const fh = makeFixture();
 		let readAttempts = 0;
