@@ -21,7 +21,8 @@ const args = process.argv.slice(2);
 const sessionDir = args[args.indexOf("--session-dir") + 1];
 fs.writeFileSync(path.join(sessionDir, "spawn.json"), JSON.stringify({args, env: {
   guardAck: process.env.FH_GUARD_ACK ?? null,
-  globalGit: process.env.GIT_CONFIG_GLOBAL, systemGit: process.env.GIT_CONFIG_SYSTEM
+  globalGit: process.env.GIT_CONFIG_GLOBAL, systemGit: process.env.GIT_CONFIG_SYSTEM,
+  pyBytecode: process.env.PYTHONDONTWRITEBYTECODE ?? null
 }}));
 console.log(JSON.stringify({type: "message_end", message: {role: "assistant", content: [{type: "text", text: "fixture answer"}]}}));
 `);
@@ -36,6 +37,7 @@ import { runChild } from ${JSON.stringify(runnerUrl)};
 import { FULL_TOOLS, newRun } from ${JSON.stringify(runtimeUrl)};
 const dir = process.argv[2], script = process.argv[3];
 process.argv[1] = script;
+delete process.env.PYTHONDONTWRITEBYTECODE;
 const run = await runChild({run: newRun("BUILDER", "test/provider"), prompt: "--not-a-flag",
   tools: FULL_TOOLS, thinking: "off", sessionDir: dir, cwd: dir, timeoutMs: 5000});
 fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({status: run.status, text: run.text}));
@@ -56,4 +58,5 @@ fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({status: run.stat
   expect(env.guardAck).toBeNull();
   expect(env.globalGit).toBe("/dev/null");
   expect(env.systemGit).toBe("/dev/null");
+  expect(env.pyBytecode).toBe("1");
 });
