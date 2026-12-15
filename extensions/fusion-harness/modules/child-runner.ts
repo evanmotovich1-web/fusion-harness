@@ -256,6 +256,8 @@ function runChildOnce(opts: RunChildOptions): Promise<AgentRun> {
 				PI_SKIP_VERSION_CHECK: "1",
 				GIT_CONFIG_GLOBAL: "/dev/null",
 				GIT_CONFIG_SYSTEM: "/dev/null",
+				// Child python must never leave __pycache__/*.pyc in the project tree (quad/03-intervals final-tree-gate block, two bytecode files → 4.a blocked → graphBlocked → summary ok:false → harness-fail).
+				PYTHONDONTWRITEBYTECODE: "1",
 			},
 		});
 

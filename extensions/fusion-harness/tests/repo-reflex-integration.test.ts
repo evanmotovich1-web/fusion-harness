@@ -809,6 +809,7 @@ describe("child-runner clean-room wiring", () => {
 		expect(source).toContain('args.push("--tools", opts.tools)');
 		expect(source).toContain('GIT_CONFIG_GLOBAL: "/dev/null"');
 		expect(source).toContain('GIT_CONFIG_SYSTEM: "/dev/null"');
+		expect(source).toContain('PYTHONDONTWRITEBYTECODE: "1"');
 		expect(source).not.toContain('args.push("-e"');
 		expect(source).not.toContain("FH_GUARD_ACK");
 		expect(source).not.toContain("failedLoad");
