@@ -346,6 +346,35 @@ describe("runCollaboration (scripted ports)", () => {
 		expect(readFileSync(join(fh.collabDir, "final.md"), "utf8")).toContain("BLOCKED");
 	}, 20_000);
 
+	test("repair_target may name a completed write owner that is not the verifier's dependency", async () => {
+		const fh = makeFixture();
+		await fh.run(script({
+			plan: planJson([
+				{ id: "1.a", assignee: "sol", description: "implement calc", depends_on: [], mode: "write" },
+				{ id: "1.b", assignee: "terra", description: "implement tests", depends_on: [], mode: "write" },
+				{ id: "1.e", assignee: "fable", description: "verify tests", depends_on: ["1.b"], mode: "read" },
+				{ id: "2.a", assignee: "sol", description: "remaining literals", depends_on: ["1.a", "1.b", "1.e"], mode: "write" },
+			]),
+			execute: (call) => {
+				if (call.prompt.includes(EXECUTE("1.a"))) return outcome("completed", "calc implemented");
+				if (call.prompt.includes(EXECUTE("1.b"))) return outcome("completed", "tests implemented");
+				if (call.prompt.includes(EXECUTE("1.e"))) return "underscore gap belongs to 1.a\n\n" + outcome("blocked", "acceptance rejected", { repair_target: "1.a" });
+				if (call.prompt.includes(EXECUTE("2.a"))) return outcome("completed", "remaining literals done");
+				return undefined;
+			},
+			repair: () => outcome("completed", "owner repaired calc"),
+			reverify: () => outcome("completed", "verification passed"),
+		}));
+		expect(fh.calls.filter((call) => call.prompt.includes(REPAIR))).toHaveLength(1);
+		expect(fh.calls.filter((call) => call.prompt.includes(REVERIFY))).toHaveLength(1);
+		expect(fh.calls.filter((call) => call.prompt.includes(EXECUTE("2.a")))).toHaveLength(1);
+		expect(fh.calls.filter((call) => call.prompt.includes(FINAL))).toHaveLength(1);
+		expect(fh.calls.filter((call) => call.prompt.includes(DIGEST))).toHaveLength(0);
+		const summary = JSON.parse(readFileSync(join(fh.artifacts, "summary.json"), "utf8"));
+		expect(summary.ok).toBe(true);
+		expect(JSON.parse(readFileSync(join(fh.collabDir, "repairs.json"), "utf8"))).toHaveLength(1);
+	}, 20_000);
+
 	test("abort during planning starts no execute or final child", async () => {
 		const fh = makeFixture();
 		const result = await fh.run(() => "proposal text", { stopOnFirstProposal: true });

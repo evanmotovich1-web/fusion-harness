@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CollaborationTask } from "../modules/collaboration-graph.ts";
 import {
+	COLLABORATION_OUTCOME_INSTRUCTION,
 	COLLABORATION_OUTCOME_PREFIX,
 	applyCollaborationTaskOutcome,
 	formatCollaborationTaskOutcome,
@@ -65,6 +66,24 @@ describe("collaboration task outcome parser", () => {
 		expect(() => parseCollaborationTaskOutcome(`${COLLABORATION_OUTCOME_PREFIX} {"schema_version":1,"status":"needs_decision","summary":"ambiguous"}`)).toThrow("decision must be a JSON object");
 		expect(() => parseCollaborationTaskOutcome(`${COLLABORATION_OUTCOME_PREFIX} {"schema_version":1,"status":"needs_decision","summary":"ambiguous","decision":{"question":"Choose","options":["same","same"]}}`)).toThrow("unique");
 		expect(() => parseCollaborationTaskOutcome(`${COLLABORATION_OUTCOME_PREFIX} {"schema_version":1,"status":"blocked","summary":"unsafe","decision":{"question":"Override?","options":["yes","no"]}}`)).toThrow("only allowed");
+	});
+
+	test("instruction distinguishes owner repair from planned downstream remediation", () => {
+		expect(COLLABORATION_OUTCOME_INSTRUCTION).toContain("completed write-mode task that owns the rejected deliverable");
+		expect(COLLABORATION_OUTCOME_INSTRUCTION).toContain("need not be the verifier's dependency");
+		expect(COLLABORATION_OUTCOME_INSTRUCTION).toContain('later pending task, use status "completed" and hand the finding forward in the summary instead of blocking');
+		expect(COLLABORATION_OUTCOME_INSTRUCTION).not.toContain("direct implementation dependency");
+	});
+
+	test("blocked outcome accepts a non-dependency repair target task id", () => {
+		const blocked: CollaborationTaskOutcome = {
+			schema_version: 1,
+			status: "blocked",
+			summary: "independent owner deliverable rejected",
+			repair_target: "1.b",
+		};
+		const parsed = parseCollaborationTaskOutcome(formatCollaborationTaskOutcome(blocked));
+		expect(parsed.outcome).toEqual(blocked);
 	});
 });
 

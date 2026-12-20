@@ -634,14 +634,15 @@ export async function runCollaboration(request: CollaborationRunRequest, ports: 
 			}
 			renderBoard();
 			if (!inFlight.size) {
-				// Owner repair: a read-mode verifier rejected its write-mode dependency and named it.
+				// Owner repair: a read-mode verifier rejected a write-mode owner named in repair_target.
+				// The validated repair_target is the routing; the owner need not be the verifier's dependency.
 				// No cycle cap and no per-cycle prompt — repairs repeat while the verifier keeps
 				// producing NEW rejection evidence. An identical rejection means no progress: stop.
 				const repair = admissionFailure ? undefined : plan.tasks.map((verifier) => {
 					const outcome = taskStates[verifier.id] === "blocked" ? taskOutcomes.get(verifier.id) : undefined;
 					const owner = outcome?.repair_target ? plan.tasks.find((task) => task.id === outcome.repair_target) : undefined;
 					const rejection = taskReports.get(verifier.id) ?? "";
-					const eligible = verifier.mode === "read" && owner?.mode === "write" && owner.assignee !== verifier.assignee && verifier.depends_on.includes(owner.id) && (taskStates[owner.id] === "completed" || taskStates[owner.id] === "no_op") && lastRejection.get(verifier.id) !== rejection;
+					const eligible = verifier.mode === "read" && owner?.mode === "write" && owner.assignee !== verifier.assignee && (taskStates[owner.id] === "completed" || taskStates[owner.id] === "no_op") && lastRejection.get(verifier.id) !== rejection;
 					return eligible ? { verifier, owner: owner!, rejection } : undefined;
 				}).find(Boolean);
 				if (repair && !stopper.stopped()) {
